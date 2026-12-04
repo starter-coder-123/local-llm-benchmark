@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Protocol
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -86,4 +87,58 @@ class OllamaProvider:
             text=text,
             tokens_generated=tokens_generated,
             eval_duration_ns=eval_duration_ns,
+        )
+
+    def generate_stream(self, model: str, prompt: str) -> ProviderResponse:
+        """Run a streaming completion and measure Time to First Token (TTFT)."""
+        url = f"{self.base_url}/api/generate"
+        data = json.dumps({"model": model, "prompt": prompt, "stream": True}).encode("utf-8")
+        req = Request(
+            url,
+            data=data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        chunks: list[str] = []
+        ttft_ms: float | None = None
+        tokens_generated: int | None = None
+        eval_duration_ns: int | None = None
+        start = time.perf_counter()
+
+        try:
+            with urlopen(req, timeout=self.timeout) as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8").strip()
+                    if not line:
+                        continue
+                    try:
+                        chunk = json.loads(line)
+                    except json.JSONDecodeError as exc:
+                        raise ProviderError(
+                            f"Invalid NDJSON chunk from Ollama at {url}: {exc}"
+                        ) from exc
+                    if not isinstance(chunk, dict):
+                        raise ProviderError(
+                            f"Unexpected chunk type from Ollama: {type(chunk).__name__}"
+                        )
+                    token = str(chunk.get("response", ""))
+                    if token:
+                        if ttft_ms is None:
+                            ttft_ms = (time.perf_counter() - start) * 1_000.0
+                        chunks.append(token)
+                    if chunk.get("done"):
+                        raw_tokens = chunk.get("eval_count")
+                        if isinstance(raw_tokens, int):
+                            tokens_generated = raw_tokens
+                        raw_eval_ns = chunk.get("eval_duration")
+                        if isinstance(raw_eval_ns, int):
+                            eval_duration_ns = raw_eval_ns
+        except (HTTPError, URLError, TimeoutError, OSError) as exc:
+            raise ProviderError(f"Ollama stream request to {url} failed: {exc}") from exc
+
+        return ProviderResponse(
+            text="".join(chunks),
+            tokens_generated=tokens_generated,
+            eval_duration_ns=eval_duration_ns,
+            ttft_ms=ttft_ms,
         )

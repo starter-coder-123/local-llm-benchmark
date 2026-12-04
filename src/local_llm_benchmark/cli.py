@@ -47,6 +47,9 @@ def run(
     ),
     runs: int = typer.Option(1, "--runs", "-n", min=1, help="Number of measured benchmark runs."),
     warmup: int = typer.Option(0, "--warmup", "-w", min=0, help="Warm-up runs before measuring."),
+    stream: bool = typer.Option(
+        False, "--stream", "-s", help="Use streaming mode to measure Time to First Token (TTFT)."
+    ),
     base_url: str = typer.Option(
         "http://localhost:11434", help="Base URL of the local Ollama server."
     ),
@@ -54,7 +57,7 @@ def run(
     """Run one or more benchmark iterations against a local model."""
     provider = OllamaProvider(base_url=base_url)
     summary = run_repeated_benchmark(
-        provider=provider, model=model, prompt=prompt, runs=runs, warmup=warmup
+        provider=provider, model=model, prompt=prompt, runs=runs, warmup=warmup, stream=stream
     )
 
     if summary.success_count == 0:
@@ -69,6 +72,11 @@ def run(
     if runs == 1:
         result = summary.results[0]
         table.add_row("Latency (ms)", f"{result.latency_ms:.2f}")
+        if stream or result.ttft_ms is not None:
+            table.add_row(
+                "TTFT (ms)",
+                f"{result.ttft_ms:.2f}" if result.ttft_ms is not None else "N/A",
+            )
         table.add_row(
             "Tokens Generated",
             str(result.tokens_generated) if result.tokens_generated is not None else "N/A",
@@ -84,6 +92,11 @@ def run(
         table.add_row("Mean Latency (ms)", f"{summary.mean_latency_ms:.2f}")
         table.add_row("P95 Latency (ms)", f"{summary.p95_latency_ms:.2f}")
         table.add_row("Max Latency (ms)", f"{summary.max_latency_ms:.2f}")
+        if stream or summary.mean_ttft_ms is not None:
+            table.add_row(
+                "Mean TTFT (ms)",
+                f"{summary.mean_ttft_ms:.2f}" if summary.mean_ttft_ms is not None else "N/A",
+            )
         table.add_row(
             "Mean Tokens / sec",
             (

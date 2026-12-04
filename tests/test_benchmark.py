@@ -177,6 +177,86 @@ def test_run_repeated_benchmark_handles_partial_and_total_failures() -> None:
     assert failed_summary.mean_tokens_per_second is None
 
 
+class _FakeStreamResponse:
+    def __init__(self, lines: list[dict[str, object]]) -> None:
+        self._lines = [
+            (json.dumps(item) + "\n").encode("utf-8") for item in lines
+        ]
+
+    def __iter__(self) -> _FakeStreamResponse:
+        return self
+
+    def __next__(self) -> bytes:
+        if not self._lines:
+            raise StopIteration
+        return self._lines.pop(0)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+
+def test_ollama_generate_stream_measures_ttft_and_aggregates_chunks() -> None:
+    lines = [
+        {"response": "", "done": False},
+        {"response": "Hello", "done": False},
+        {"response": " world", "done": False},
+        {"response": "", "done": True, "eval_count": 2, "eval_duration": 100_000_000},
+    ]
+    provider = OllamaProvider()
+    with patch("local_llm_benchmark.providers.urlopen", return_value=_FakeStreamResponse(lines)):
+        resp = provider.generate_stream("llama3.2:latest", "hi")
+
+    assert resp.text == "Hello world"
+    assert resp.ttft_ms is not None
+    assert resp.ttft_ms >= 0.0
+    assert resp.tokens_generated == 2
+    assert resp.eval_duration_ns == 100_000_000
+
+
+def test_ollama_generate_stream_without_tokens_keeps_ttft_none() -> None:
+    lines = [{"response": "", "done": True}]
+    provider = OllamaProvider()
+    with patch("local_llm_benchmark.providers.urlopen", return_value=_FakeStreamResponse(lines)):
+        resp = provider.generate_stream("llama3.2:latest", "hi")
+
+    assert resp.text == ""
+    assert resp.ttft_ms is None
+    assert resp.tokens_generated is None
+
+
+def test_run_benchmark_stream_requires_streaming_support() -> None:
+    provider = _MockProvider(ProviderResponse(text="hi"))
+    result = run_benchmark(provider, model="m", prompt="p", stream=True)
+    assert result.error is not None
+    assert "does not support streaming" in result.error
+
+
+class _StreamingMockProvider(_MockProvider):
+    def generate_stream(self, model: str, prompt: str) -> ProviderResponse:
+        return ProviderResponse(
+            text="streamed",
+            tokens_generated=10,
+            eval_duration_ns=500_000_000,
+            ttft_ms=12.5,
+        )
+
+
+def test_run_repeated_benchmark_stream_and_cli() -> None:
+    provider = _StreamingMockProvider()
+    summary = run_repeated_benchmark(provider, model="m", prompt="p", runs=2, warmup=0, stream=True)
+    assert summary.mean_ttft_ms == pytest.approx(12.5)
+
+    runner = CliRunner()
+    with patch("local_llm_benchmark.cli.OllamaProvider", return_value=provider):
+        res = runner.invoke(app, ["run", "--model", "m", "--stream"])
+        assert res.exit_code == 0
+        assert "TTFT (ms)" in res.stdout
+        assert "12.50" in res.stdout
+
+
 def test_run_repeated_benchmark_validates_counts() -> None:
     provider = _CountingProvider()
     with pytest.raises(ValueError, match="runs"):

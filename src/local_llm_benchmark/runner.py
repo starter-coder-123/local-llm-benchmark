@@ -32,11 +32,25 @@ def _compute_tokens_per_second(
     return None
 
 
-def run_benchmark(provider: LLMProvider, model: str, prompt: str) -> BenchmarkResult:
+def run_benchmark(
+    provider: LLMProvider,
+    model: str,
+    prompt: str,
+    *,
+    stream: bool = False,
+) -> BenchmarkResult:
     """Execute a single benchmark prompt against a provider and measure latency."""
     start = time.perf_counter()
     try:
-        response = provider.generate(model=model, prompt=prompt)
+        if stream:
+            stream_fn = getattr(provider, "generate_stream", None)
+            if stream_fn is None:
+                raise ProviderError(
+                    f"Provider '{provider.name}' does not support streaming."
+                )
+            response = stream_fn(model=model, prompt=prompt)
+        else:
+            response = provider.generate(model=model, prompt=prompt)
     except ProviderError as exc:
         latency_ms = (time.perf_counter() - start) * 1_000.0
         return BenchmarkResult(
@@ -46,6 +60,7 @@ def run_benchmark(provider: LLMProvider, model: str, prompt: str) -> BenchmarkRe
             tokens_generated=None,
             tokens_per_second=None,
             response_text="",
+            ttft_ms=None,
             error=str(exc),
         )
 
@@ -62,6 +77,7 @@ def run_benchmark(provider: LLMProvider, model: str, prompt: str) -> BenchmarkRe
         tokens_generated=response.tokens_generated,
         tokens_per_second=tps,
         response_text=response.text,
+        ttft_ms=response.ttft_ms,
     )
 
 
@@ -71,6 +87,8 @@ def run_repeated_benchmark(
     prompt: str,
     runs: int = 3,
     warmup: int = 1,
+    *,
+    stream: bool = False,
 ) -> BenchmarkSummary:
     """Run optional warm-up iterations followed by repeated measured benchmark runs."""
     if runs < 1:
@@ -79,10 +97,10 @@ def run_repeated_benchmark(
         raise ValueError("warmup must be 0 or greater")
 
     for _ in range(warmup):
-        run_benchmark(provider=provider, model=model, prompt=prompt)
+        run_benchmark(provider=provider, model=model, prompt=prompt, stream=stream)
 
     results = [
-        run_benchmark(provider=provider, model=model, prompt=prompt)
+        run_benchmark(provider=provider, model=model, prompt=prompt, stream=stream)
         for _ in range(runs)
     ]
 
@@ -91,6 +109,11 @@ def run_repeated_benchmark(
         r.tokens_per_second
         for r in results
         if r.error is None and r.tokens_per_second is not None
+    ]
+    ttft_values = [
+        r.ttft_ms
+        for r in results
+        if r.error is None and r.ttft_ms is not None
     ]
     success_count = len(latencies)
     error_count = runs - success_count
@@ -108,4 +131,5 @@ def run_repeated_benchmark(
         p95_latency_ms=_percentile(latencies, 95.0) if latencies else None,
         mean_tokens_per_second=statistics.fmean(tps_values) if tps_values else None,
         results=results,
+        mean_ttft_ms=statistics.fmean(ttft_values) if ttft_values else None,
     )
