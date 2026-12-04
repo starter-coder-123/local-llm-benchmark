@@ -1,9 +1,21 @@
 from __future__ import annotations
 
+import statistics
 import time
 
-from local_llm_benchmark.models import BenchmarkResult
+from local_llm_benchmark.models import BenchmarkResult, BenchmarkSummary
 from local_llm_benchmark.providers import LLMProvider, ProviderError
+
+
+def _percentile(sorted_values: list[float], pct: float) -> float:
+    """Compute linear-interpolated percentile (0-100) from a non-empty sorted list."""
+    if len(sorted_values) == 1:
+        return sorted_values[0]
+    rank = (pct / 100.0) * (len(sorted_values) - 1)
+    low = int(rank)
+    high = min(low + 1, len(sorted_values) - 1)
+    frac = rank - low
+    return sorted_values[low] + frac * (sorted_values[high] - sorted_values[low])
 
 
 def _compute_tokens_per_second(
@@ -50,4 +62,50 @@ def run_benchmark(provider: LLMProvider, model: str, prompt: str) -> BenchmarkRe
         tokens_generated=response.tokens_generated,
         tokens_per_second=tps,
         response_text=response.text,
+    )
+
+
+def run_repeated_benchmark(
+    provider: LLMProvider,
+    model: str,
+    prompt: str,
+    runs: int = 3,
+    warmup: int = 1,
+) -> BenchmarkSummary:
+    """Run optional warm-up iterations followed by repeated measured benchmark runs."""
+    if runs < 1:
+        raise ValueError("runs must be at least 1")
+    if warmup < 0:
+        raise ValueError("warmup must be 0 or greater")
+
+    for _ in range(warmup):
+        run_benchmark(provider=provider, model=model, prompt=prompt)
+
+    results = [
+        run_benchmark(provider=provider, model=model, prompt=prompt)
+        for _ in range(runs)
+    ]
+
+    latencies = sorted(r.latency_ms for r in results if r.error is None)
+    tps_values = [
+        r.tokens_per_second
+        for r in results
+        if r.error is None and r.tokens_per_second is not None
+    ]
+    success_count = len(latencies)
+    error_count = runs - success_count
+
+    return BenchmarkSummary(
+        model=model,
+        prompt=prompt,
+        runs=runs,
+        warmup_runs=warmup,
+        success_count=success_count,
+        error_count=error_count,
+        min_latency_ms=latencies[0] if latencies else None,
+        mean_latency_ms=statistics.fmean(latencies) if latencies else None,
+        max_latency_ms=latencies[-1] if latencies else None,
+        p95_latency_ms=_percentile(latencies, 95.0) if latencies else None,
+        mean_tokens_per_second=statistics.fmean(tps_values) if tps_values else None,
+        results=results,
     )

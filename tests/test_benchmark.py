@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 from local_llm_benchmark.cli import app
 from local_llm_benchmark.models import ProviderResponse
 from local_llm_benchmark.providers import OllamaProvider, ProviderError
-from local_llm_benchmark.runner import run_benchmark
+from local_llm_benchmark.runner import run_benchmark, run_repeated_benchmark
 
 
 class _FakeHTTPResponse:
@@ -116,3 +116,70 @@ def test_cli_list_models_and_run() -> None:
         run_res = runner.invoke(app, ["run", "--model", "llama3.2:latest", "--prompt", "hi"])
         assert run_res.exit_code == 0
         assert "20.00" in run_res.stdout
+
+        rep_res = runner.invoke(
+            app,
+            ["run", "--model", "llama3.2:latest", "--prompt", "hi", "--runs", "3", "--warmup", "1"],
+        )
+        assert rep_res.exit_code == 0
+        assert "3 / 3" in rep_res.stdout
+        assert "P95 Latency" in rep_res.stdout
+
+
+class _CountingProvider:
+    name = "counting"
+
+    def __init__(self, fail_on_calls: set[int] | None = None) -> None:
+        self.calls = 0
+        self.fail_on_calls = fail_on_calls or set()
+
+    def list_models(self) -> list[str]:
+        return ["m"]
+
+    def generate(self, model: str, prompt: str) -> ProviderResponse:
+        self.calls += 1
+        if self.calls in self.fail_on_calls:
+            raise ProviderError(f"boom on {self.calls}")
+        return ProviderResponse(text="ok", tokens_generated=20, eval_duration_ns=1_000_000_000)
+
+
+def test_run_repeated_benchmark_executes_warmup_and_aggregates() -> None:
+    provider = _CountingProvider()
+    summary = run_repeated_benchmark(provider, model="m", prompt="p", runs=3, warmup=2)
+
+    assert provider.calls == 5
+    assert summary.warmup_runs == 2
+    assert summary.runs == 3
+    assert summary.success_count == 3
+    assert summary.error_count == 0
+    assert summary.min_latency_ms is not None
+    assert summary.mean_latency_ms is not None
+    assert summary.p95_latency_ms is not None
+    assert summary.max_latency_ms is not None
+    assert summary.min_latency_ms <= summary.mean_latency_ms <= summary.max_latency_ms
+    assert summary.mean_tokens_per_second == pytest.approx(20.0)
+
+
+def test_run_repeated_benchmark_handles_partial_and_total_failures() -> None:
+    partial = _CountingProvider(fail_on_calls={2})
+    summary = run_repeated_benchmark(partial, model="m", prompt="p", runs=3, warmup=0)
+    assert summary.success_count == 2
+    assert summary.error_count == 1
+    assert summary.mean_tokens_per_second == pytest.approx(20.0)
+
+    total_fail = _CountingProvider(fail_on_calls={1, 2})
+    failed_summary = run_repeated_benchmark(total_fail, model="m", prompt="p", runs=2, warmup=0)
+    assert failed_summary.success_count == 0
+    assert failed_summary.error_count == 2
+    assert failed_summary.min_latency_ms is None
+    assert failed_summary.mean_latency_ms is None
+    assert failed_summary.p95_latency_ms is None
+    assert failed_summary.mean_tokens_per_second is None
+
+
+def test_run_repeated_benchmark_validates_counts() -> None:
+    provider = _CountingProvider()
+    with pytest.raises(ValueError, match="runs"):
+        run_repeated_benchmark(provider, model="m", prompt="p", runs=0)
+    with pytest.raises(ValueError, match="warmup"):
+        run_repeated_benchmark(provider, model="m", prompt="p", runs=1, warmup=-1)

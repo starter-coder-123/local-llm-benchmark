@@ -5,7 +5,7 @@ from rich.console import Console
 from rich.table import Table
 
 from local_llm_benchmark.providers import OllamaProvider, ProviderError
-from local_llm_benchmark.runner import run_benchmark
+from local_llm_benchmark.runner import run_repeated_benchmark
 
 app = typer.Typer(help="Benchmark locally running Large Language Models.")
 console = Console()
@@ -45,28 +45,51 @@ def run(
         "-p",
         help="Prompt to send to the model.",
     ),
+    runs: int = typer.Option(1, "--runs", "-n", min=1, help="Number of measured benchmark runs."),
+    warmup: int = typer.Option(0, "--warmup", "-w", min=0, help="Warm-up runs before measuring."),
     base_url: str = typer.Option(
         "http://localhost:11434", help="Base URL of the local Ollama server."
     ),
 ) -> None:
-    """Run a single benchmark prompt against a local model."""
+    """Run one or more benchmark iterations against a local model."""
     provider = OllamaProvider(base_url=base_url)
-    result = run_benchmark(provider=provider, model=model, prompt=prompt)
+    summary = run_repeated_benchmark(
+        provider=provider, model=model, prompt=prompt, runs=runs, warmup=warmup
+    )
 
-    if result.error:
-        console.print(f"[red]Benchmark failed:[/red] {result.error}")
+    if summary.success_count == 0:
+        first_err = summary.results[0].error if summary.results else "Unknown error"
+        console.print(f"[red]Benchmark failed:[/red] {first_err}")
         raise typer.Exit(code=1)
 
-    table = Table(title=f"Benchmark Result: {result.model}")
+    table = Table(title=f"Benchmark Result: {summary.model}")
     table.add_column("Metric", style="bold")
     table.add_column("Value")
-    table.add_row("Latency (ms)", f"{result.latency_ms:.2f}")
-    table.add_row(
-        "Tokens Generated",
-        str(result.tokens_generated) if result.tokens_generated is not None else "N/A",
-    )
-    table.add_row(
-        "Tokens / sec",
-        f"{result.tokens_per_second:.2f}" if result.tokens_per_second is not None else "N/A",
-    )
+
+    if runs == 1:
+        result = summary.results[0]
+        table.add_row("Latency (ms)", f"{result.latency_ms:.2f}")
+        table.add_row(
+            "Tokens Generated",
+            str(result.tokens_generated) if result.tokens_generated is not None else "N/A",
+        )
+        table.add_row(
+            "Tokens / sec",
+            f"{result.tokens_per_second:.2f}" if result.tokens_per_second is not None else "N/A",
+        )
+    else:
+        table.add_row("Runs (ok / total)", f"{summary.success_count} / {summary.runs}")
+        table.add_row("Warm-up runs", str(summary.warmup_runs))
+        table.add_row("Min Latency (ms)", f"{summary.min_latency_ms:.2f}")
+        table.add_row("Mean Latency (ms)", f"{summary.mean_latency_ms:.2f}")
+        table.add_row("P95 Latency (ms)", f"{summary.p95_latency_ms:.2f}")
+        table.add_row("Max Latency (ms)", f"{summary.max_latency_ms:.2f}")
+        table.add_row(
+            "Mean Tokens / sec",
+            (
+                f"{summary.mean_tokens_per_second:.2f}"
+                if summary.mean_tokens_per_second is not None
+                else "N/A"
+            ),
+        )
     console.print(table)
