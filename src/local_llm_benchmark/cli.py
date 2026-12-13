@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from pathlib import Path
+from typing import Annotated
+
 import typer
 from rich.console import Console
 from rich.table import Table
@@ -10,6 +13,7 @@ from local_llm_benchmark.providers import (
     OpenAICompatibleProvider,
     ProviderError,
 )
+from local_llm_benchmark.reports import summary_to_csv, summary_to_json, write_report
 from local_llm_benchmark.runner import run_repeated_benchmark
 
 app = typer.Typer(help="Benchmark locally running Large Language Models.")
@@ -87,12 +91,27 @@ def run(
     api_key: str | None = typer.Option(
         None, help="Optional API key for OpenAI-compatible servers."
     ),
+    json_out: Annotated[
+        Path | None,
+        typer.Option("--json-out", help="Optional path to export benchmark results as JSON."),
+    ] = None,
+    csv_out: Annotated[
+        Path | None,
+        typer.Option("--csv-out", help="Optional path to export benchmark runs as CSV."),
+    ] = None,
 ) -> None:
     """Run one or more benchmark iterations against a local model."""
     provider = _build_provider(provider_name, base_url, api_key)
     summary = run_repeated_benchmark(
         provider=provider, model=model, prompt=prompt, runs=runs, warmup=warmup, stream=stream
     )
+
+    if json_out is not None:
+        dest = write_report(summary_to_json(summary), json_out)
+        console.print(f"[green]JSON report written to:[/green] {dest}")
+    if csv_out is not None:
+        dest = write_report(summary_to_csv(summary), csv_out)
+        console.print(f"[green]CSV report written to:[/green] {dest}")
 
     if summary.success_count == 0:
         first_err = summary.results[0].error if summary.results else "Unknown error"

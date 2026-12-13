@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import csv
+import io
 import json
 from io import BytesIO
+from pathlib import Path
 from typing import Self
 from unittest.mock import patch
 from urllib.error import URLError
@@ -16,6 +19,7 @@ from local_llm_benchmark.providers import (
     OpenAICompatibleProvider,
     ProviderError,
 )
+from local_llm_benchmark.reports import summary_to_csv, summary_to_json
 from local_llm_benchmark.runner import run_benchmark, run_repeated_benchmark
 
 
@@ -331,3 +335,51 @@ def test_cli_provider_selection_and_unknown_provider() -> None:
         ok = runner.invoke(app, ["list-models", "--provider", "openai"])
         assert ok.exit_code == 0
         assert "llama3.2:latest" in ok.stdout
+
+
+def test_reports_json_csv_and_cli_export(tmp_path: Path) -> None:
+    provider = _StreamingMockProvider()
+    summary = run_repeated_benchmark(provider, model="m", prompt="p", runs=2, warmup=0, stream=True)
+
+    parsed = json.loads(summary_to_json(summary))
+    assert parsed["model"] == "m"
+    assert parsed["runs"] == 2
+    assert len(parsed["results"]) == 2
+
+    csv_text = summary_to_csv(summary)
+    rows = list(csv.DictReader(io.StringIO(csv_text)))
+    assert len(rows) == 2
+    assert rows[0]["run_index"] == "1"
+    assert rows[0]["tokens_generated"] == "10"
+
+    none_summary = run_repeated_benchmark(
+        _MockProvider(ProviderResponse(text="hi", tokens_generated=None)),
+        model="m",
+        prompt="p",
+        runs=1,
+        warmup=0,
+    )
+    none_rows = list(csv.DictReader(io.StringIO(summary_to_csv(none_summary))))
+    assert none_rows[0]["tokens_generated"] == ""
+    assert none_rows[0]["ttft_ms"] == ""
+
+    json_out = tmp_path / "out" / "bench.json"
+    csv_out = tmp_path / "out" / "bench.csv"
+    runner = CliRunner()
+    with patch("local_llm_benchmark.cli.OllamaProvider", return_value=provider):
+        res = runner.invoke(
+            app,
+            [
+                "run",
+                "--model",
+                "m",
+                "--stream",
+                "--json-out",
+                str(json_out),
+                "--csv-out",
+                str(csv_out),
+            ],
+        )
+        assert res.exit_code == 0
+        assert json_out.exists()
+        assert csv_out.exists()

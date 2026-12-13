@@ -11,6 +11,7 @@ from local_llm_benchmark.providers import (
     OpenAICompatibleProvider,
     ProviderError,
 )
+from local_llm_benchmark.reports import summary_to_csv, summary_to_json, write_report
 from local_llm_benchmark.runner import run_benchmark, run_repeated_benchmark
 
 __all__ = [
@@ -23,4 +24,7 @@ __all__ = [
     "ProviderResponse",
     "run_benchmark",
     "run_repeated_benchmark",
+    "summary_to_csv",
+    "summary_to_json",
+    "write_report",
 ]
