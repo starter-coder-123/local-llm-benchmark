@@ -5,7 +5,12 @@ from local_llm_benchmark.models import (
     BenchmarkSummary,
     ProviderResponse,
 )
-from local_llm_benchmark.providers import LLMProvider, OllamaProvider, ProviderError
+from local_llm_benchmark.providers import (
+    LLMProvider,
+    OllamaProvider,
+    OpenAICompatibleProvider,
+    ProviderError,
+)
 from local_llm_benchmark.runner import run_benchmark, run_repeated_benchmark
 
 __all__ = [
@@ -13,6 +18,7 @@ __all__ = [
     "BenchmarkSummary",
     "LLMProvider",
     "OllamaProvider",
+    "OpenAICompatibleProvider",
     "ProviderError",
     "ProviderResponse",
     "run_benchmark",

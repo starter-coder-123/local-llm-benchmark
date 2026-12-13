@@ -4,21 +4,49 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from local_llm_benchmark.providers import OllamaProvider, ProviderError
+from local_llm_benchmark.providers import (
+    LLMProvider,
+    OllamaProvider,
+    OpenAICompatibleProvider,
+    ProviderError,
+)
 from local_llm_benchmark.runner import run_repeated_benchmark
 
 app = typer.Typer(help="Benchmark locally running Large Language Models.")
 console = Console()
 
 
+def _build_provider(
+    provider_name: str,
+    base_url: str | None,
+    api_key: str | None,
+) -> LLMProvider:
+    normalized = provider_name.strip().lower()
+    if normalized == "ollama":
+        return OllamaProvider(base_url=base_url or "http://localhost:11434")
+    if normalized == "openai":
+        return OpenAICompatibleProvider(
+            base_url=base_url or "http://localhost:1234/v1",
+            api_key=api_key,
+        )
+    console.print(f"[red]Unknown provider:[/red] {provider_name} (expected 'ollama' or 'openai')")
+    raise typer.Exit(code=1)
+
+
 @app.command("list-models")
 def list_models(
-    base_url: str = typer.Option(
-        "http://localhost:11434", help="Base URL of the local Ollama server."
+    provider_name: str = typer.Option(
+        "ollama", "--provider", help="Provider adapter ('ollama' or 'openai')."
+    ),
+    base_url: str | None = typer.Option(
+        None, help="Base URL of the local LLM server (defaults per provider)."
+    ),
+    api_key: str | None = typer.Option(
+        None, help="Optional API key for OpenAI-compatible servers."
     ),
 ) -> None:
-    """List models currently available on the local Ollama server."""
-    provider = OllamaProvider(base_url=base_url)
+    """List models currently available on the local LLM server."""
+    provider = _build_provider(provider_name, base_url, api_key)
     try:
         models = provider.list_models()
     except ProviderError as exc:
@@ -29,7 +57,7 @@ def list_models(
         console.print("No local models found.")
         return
 
-    table = Table(title="Available Local Models (Ollama)")
+    table = Table(title=f"Available Local Models ({provider.name})")
     table.add_column("Model", style="cyan")
     for name in models:
         table.add_row(name)
@@ -50,12 +78,18 @@ def run(
     stream: bool = typer.Option(
         False, "--stream", "-s", help="Use streaming mode to measure Time to First Token (TTFT)."
     ),
-    base_url: str = typer.Option(
-        "http://localhost:11434", help="Base URL of the local Ollama server."
+    provider_name: str = typer.Option(
+        "ollama", "--provider", help="Provider adapter ('ollama' or 'openai')."
+    ),
+    base_url: str | None = typer.Option(
+        None, help="Base URL of the local LLM server (defaults per provider)."
+    ),
+    api_key: str | None = typer.Option(
+        None, help="Optional API key for OpenAI-compatible servers."
     ),
 ) -> None:
     """Run one or more benchmark iterations against a local model."""
-    provider = OllamaProvider(base_url=base_url)
+    provider = _build_provider(provider_name, base_url, api_key)
     summary = run_repeated_benchmark(
         provider=provider, model=model, prompt=prompt, runs=runs, warmup=warmup, stream=stream
     )

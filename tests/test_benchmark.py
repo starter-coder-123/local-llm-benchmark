@@ -11,7 +11,11 @@ from typer.testing import CliRunner
 
 from local_llm_benchmark.cli import app
 from local_llm_benchmark.models import ProviderResponse
-from local_llm_benchmark.providers import OllamaProvider, ProviderError
+from local_llm_benchmark.providers import (
+    OllamaProvider,
+    OpenAICompatibleProvider,
+    ProviderError,
+)
 from local_llm_benchmark.runner import run_benchmark, run_repeated_benchmark
 
 
@@ -263,3 +267,67 @@ def test_run_repeated_benchmark_validates_counts() -> None:
         run_repeated_benchmark(provider, model="m", prompt="p", runs=0)
     with pytest.raises(ValueError, match="warmup"):
         run_repeated_benchmark(provider, model="m", prompt="p", runs=1, warmup=-1)
+
+
+class _FakeSSEResponse:
+    def __init__(self, events: list[str]) -> None:
+        self._lines = [(f"data: {evt}\n\n").encode() for evt in events]
+
+    def __iter__(self) -> _FakeSSEResponse:
+        return self
+
+    def __next__(self) -> bytes:
+        if not self._lines:
+            raise StopIteration
+        return self._lines.pop(0)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+
+def test_openai_compatible_provider_list_generate_and_stream() -> None:
+    provider = OpenAICompatibleProvider(base_url="http://localhost:1234/v1", api_key="secret")
+
+    models_payload = {"data": [{"id": "qwen2.5-7b-instruct"}, {"id": "mistral-7b"}]}
+    with patch("local_llm_benchmark.providers.urlopen", return_value=_FakeHTTPResponse(models_payload)):
+        assert provider.list_models() == ["qwen2.5-7b-instruct", "mistral-7b"]
+
+    chat_payload = {
+        "choices": [{"message": {"content": "Latency is response delay."}}],
+        "usage": {"completion_tokens": 6},
+    }
+    with patch("local_llm_benchmark.providers.urlopen", return_value=_FakeHTTPResponse(chat_payload)):
+        resp = provider.generate("qwen2.5-7b-instruct", "define latency")
+    assert resp.text == "Latency is response delay."
+    assert resp.tokens_generated == 6
+
+    sse_events = [
+        json.dumps({"choices": [{"delta": {"content": "Hi"}}]}),
+        json.dumps({"choices": [{"delta": {"content": " there"}}]}),
+        json.dumps({"choices": [], "usage": {"completion_tokens": 2}}),
+        "[DONE]",
+    ]
+    with patch("local_llm_benchmark.providers.urlopen", return_value=_FakeSSEResponse(sse_events)):
+        stream_resp = provider.generate_stream("qwen2.5-7b-instruct", "hi")
+    assert stream_resp.text == "Hi there"
+    assert stream_resp.tokens_generated == 2
+    assert stream_resp.ttft_ms is not None
+    assert stream_resp.ttft_ms >= 0.0
+
+
+def test_cli_provider_selection_and_unknown_provider() -> None:
+    runner = CliRunner()
+    bad = runner.invoke(app, ["list-models", "--provider", "unknown"])
+    assert bad.exit_code == 1
+    assert "Unknown provider" in bad.stdout
+
+    with patch(
+        "local_llm_benchmark.cli.OpenAICompatibleProvider",
+        return_value=_MockProvider(ProviderResponse(text="ok", tokens_generated=5)),
+    ):
+        ok = runner.invoke(app, ["list-models", "--provider", "openai"])
+        assert ok.exit_code == 0
+        assert "llama3.2:latest" in ok.stdout
